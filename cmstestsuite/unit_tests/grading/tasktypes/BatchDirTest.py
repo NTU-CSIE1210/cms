@@ -24,10 +24,12 @@
 
 import io
 import os
+import stat
 import tarfile
 import unittest
 from unittest.mock import ANY, MagicMock, call, patch
 
+from cms import config
 from cms.db import File, Manager, Executable
 from cms.grading.Job import CompilationJob, EvaluationJob
 from cms.grading.tasktypes.BatchDir import BatchDir
@@ -270,11 +272,11 @@ class TestEvaluate(unittest.TestCase):
         tt = BatchDir(["alone", "out"])
         job = self.make_job(
             input_files={"input.txt": b"hello\n"},
-            output_files={"out/a.txt": b"hi\n"})
+            output_files={"out/sub/a.txt": b"hi\n"})
         self.sandbox.fake_execute_data(
             True, None, b"", 0.1, 0.1, 1000, "OK")
         # Simulate the submission having created the expected output.
-        self.write_submission_file("out/a.txt", b"hi\n")
+        self.write_submission_file("out/sub/a.txt", b"hi\n")
 
         tt.evaluate(job, self.file_cacher)
 
@@ -334,7 +336,7 @@ class TestEvaluate(unittest.TestCase):
         self.assertIn("extra", job.admin_text)
 
     def test_multiple_output_paths(self):
-        tt = BatchDir(["alone", "out,log.txt"])
+        tt = BatchDir(["alone", "out/,log.txt"])
         job = self.make_job(
             input_files={"input.txt": b"hello\n"},
             output_files={"out/a.txt": b"hi\n", "log.txt": b"log\n"})
@@ -342,20 +344,6 @@ class TestEvaluate(unittest.TestCase):
             True, None, b"", 0.1, 0.1, 1000, "OK")
         self.write_submission_file("out/a.txt", b"hi\n")
         self.write_submission_file("log.txt", b"log\n")
-
-        tt.evaluate(job, self.file_cacher)
-
-        self.assertTrue(job.success)
-        self.assertEqual(job.outcome, "1.0")
-
-    def test_nested_subdirectory(self):
-        tt = BatchDir(["alone", "out"])
-        job = self.make_job(
-            input_files={"input.txt": b"hello\n"},
-            output_files={"out/sub/deep/c.txt": b"nested\n"})
-        self.sandbox.fake_execute_data(
-            True, None, b"", 0.1, 0.1, 1000, "OK")
-        self.write_submission_file("out/sub/deep/c.txt", b"nested\n")
 
         tt.evaluate(job, self.file_cacher)
 
@@ -378,6 +366,95 @@ class TestEvaluate(unittest.TestCase):
 
         self.assertTrue(job.success)
         self.assertEqual(job.outcome, "1.0")
+
+    def test_symlink_output_ignored(self):
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"input.txt": b"hello\n"},
+            output_files={"out/a.txt": b"hello\n"})
+        self.sandbox.fake_execute_data(
+            True, None, b"", 0.1, 0.1, 1000, "OK")
+        # A link to a file with the right content still counts as missing.
+        os.mkdir(self.sandbox.relative_path("out"))
+        os.symlink("../input.txt", self.sandbox.relative_path("out/a.txt"))
+
+        tt.evaluate(job, self.file_cacher)
+
+        self.assertTrue(job.success)
+        self.assertEqual(job.outcome, "0.0")
+        self.assertIn("missing", job.admin_text)
+
+    def test_output_path_through_symlink_ignored(self):
+        tt = BatchDir(["alone", "out/a.txt"])
+        job = self.make_job(
+            input_files={"input.txt": b"hello\n"},
+            output_files={"out/a.txt": b"hi\n"})
+        self.sandbox.fake_execute_data(
+            True, None, b"", 0.1, 0.1, 1000, "OK")
+        # The file is reachable as out/a.txt only through a linked
+        # directory.
+        self.write_submission_file("elsewhere/a.txt", b"hi\n")
+        os.symlink("elsewhere", self.sandbox.relative_path("out"))
+
+        tt.evaluate(job, self.file_cacher)
+
+        self.assertTrue(job.success)
+        self.assertEqual(job.outcome, "0.0")
+
+    def test_fifo_output_ignored(self):
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"input.txt": b"hello\n"},
+            output_files={"out/a.txt": b"hi\n"})
+        self.sandbox.fake_execute_data(
+            True, None, b"", 0.1, 0.1, 1000, "OK")
+        self.write_submission_file("out/a.txt", b"hi\n")
+        # Opening this would block forever.
+        os.mkfifo(self.sandbox.relative_path("out/p"))
+
+        tt.evaluate(job, self.file_cacher)
+
+        self.assertTrue(job.success)
+        self.assertEqual(job.outcome, "1.0")
+
+    def test_input_path_traversal_rejected(self):
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"../escape.txt": b"evil\n"},
+            output_files={"out/a.txt": b"hi\n"})
+
+        with self.assertRaises(tarfile.FilterError):
+            tt.evaluate(job, self.file_cacher)
+
+        self.assertFalse(
+            os.path.exists(self.sandbox.relative_path("../escape.txt")))
+
+    def test_input_too_large_rejected(self):
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"input.txt": b"x" * 2048},
+            output_files={"out/a.txt": b"hi\n"})
+
+        with patch.object(config.sandbox, "max_file_size", 1), \
+                self.assertRaises(ValueError):
+            tt.evaluate(job, self.file_cacher)
+
+        self.assertFalse(
+            os.path.exists(self.sandbox.relative_path("input.txt")))
+
+    def test_input_subdirectories_writable(self):
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"data/sub/x.txt": b"x\n"},
+            output_files={"out/a.txt": b"hi\n"})
+        self.sandbox.fake_execute_data(
+            True, None, b"", 0.1, 0.1, 1000, "OK")
+
+        tt.evaluate(job, self.file_cacher)
+
+        for path in ["data", "data/sub", "data/sub/x.txt"]:
+            mode = os.stat(self.sandbox.relative_path(path)).st_mode
+            self.assertEqual(stat.S_IMODE(mode), 0o777)
 
     def test_get_output(self):
         tt = BatchDir(["alone", "out"])

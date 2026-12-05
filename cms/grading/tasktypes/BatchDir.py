@@ -21,11 +21,13 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 from collections.abc import Iterable
+import filecmp
 import logging
 import os
 import tarfile
 import tempfile
 
+from cms import config
 from cms.db import Executable
 from cms.db.filecacher import FileCacher
 from cms.grading.Job import CompilationJob, EvaluationJob
@@ -68,12 +70,14 @@ class BatchDir(TaskType):
     Unlike Batch, the testcase's input and the expected output are
     tar.gz archives of a directory tree, not single files: the input
     archive is extracted into the working directory before running the
-    submission, and after it runs the collected paths are re-packed into
-    an archive and compared against the expected output, file by file.
+    submission, and after it runs the regular files under the output
+    paths are compared against the expected output, file by file.
     """
     # Basename of the grader, used in the manager filename and as the main
     # class in languages that require us to specify it.
     GRADER_BASENAME = "grader"
+    # Maximum number of entries in an input archive.
+    MAX_INPUT_MEMBERS = 10000
 
     # Constants used in the parameter definition.
     COMPILATION_ALONE = "alone"
@@ -236,9 +240,38 @@ class BatchDir(TaskType):
 
         self._do_compile(job, file_cacher)
 
+    def _list_files(self, root: str) -> set[str]:
+        """Return the set of paths of the regular files under the output
+        paths, relative to root.
+
+        Links, special files and unreadable files are skipped, as they
+        could point outside root, block or fail when opened.
+
+        """
+        def is_valid(file_path):
+            return not os.path.islink(file_path) \
+                and os.path.isfile(file_path) \
+                and os.access(file_path, os.R_OK)
+
+        root = os.path.realpath(root)
+        files = set()
+        for path in self.output_paths:
+            full_path = os.path.normpath(os.path.join(root, path))
+            # Skip the path if any of its components is a link.
+            if os.path.realpath(full_path) != full_path:
+                continue
+            if is_valid(full_path):
+                files.add(os.path.relpath(full_path, root))
+            for dirpath, _, filenames in os.walk(full_path):
+                for filename in filenames:
+                    file_path = os.path.join(dirpath, filename)
+                    if is_valid(file_path):
+                        files.add(os.path.relpath(file_path, root))
+        return files
+
     def _pack_output_paths(self, sandbox, file_cacher: FileCacher, info: str) -> str:
-        """Collect the configured output paths and pack them into a tar.gz
-        archive, stored in the file cacher.
+        """Pack the files under the output paths into a tar.gz archive,
+        stored in the file cacher.
 
         sandbox: the sandbox the submission just ran in.
         file_cacher: the file cacher to use to store the archive.
@@ -247,47 +280,30 @@ class BatchDir(TaskType):
         return: the digest of the stored archive.
 
         """
+        root = sandbox.relative_path(".")
         with tempfile.TemporaryFile() as archive_fobj:
             with tarfile.open(fileobj=archive_fobj, mode="w:gz") as archive:
-                for path in self.output_paths:
-                    full_path = sandbox.relative_path(path)
-                    if os.path.exists(full_path):
-                        archive.add(full_path, arcname=path)
+                for rel_path in sorted(self._list_files(root)):
+                    archive.add(os.path.join(root, rel_path), arcname=rel_path)
             archive_fobj.seek(0)
             return file_cacher.put_file_from_fobj(
                 archive_fobj, "Output archive for %s" % info)
 
-    @staticmethod
-    def _list_files(root: str) -> set[str]:
-        """Return the set of paths of all files under root, relative to
-        root.
-
-        """
-        files = set()
-        for dirpath, _, filenames in os.walk(root):
-            for filename in filenames:
-                full_path = os.path.join(dirpath, filename)
-                files.add(os.path.relpath(full_path, root))
-        return files
-
     def _directory_diff_step(
-        self, file_cacher: FileCacher, user_output_digest: str, correct_output_digest: str
+        self, file_cacher: FileCacher, user_dir: str, correct_output_digest: str
     ):
-        """Compare two tar.gz archives of a directory tree, file by file,
-        byte for byte.
+        """Compare the files under the output paths in user_dir against
+        the expected output (a tar.gz archive), file by file, byte for
+        byte.
 
-        return: outcome (1.0 if the two archives contain the same files
-            with the same content, 0.0 otherwise), text, and admin_text.
+        return: outcome (1.0 if both contain the same files with the same
+            content, 0.0 otherwise), text, and admin_text.
 
         """
-        with tempfile.TemporaryDirectory() as user_dir, \
-                tempfile.TemporaryDirectory() as correct_dir:
-            with file_cacher.get_file(user_output_digest) as fobj:
-                with tarfile.open(fileobj=fobj, mode="r:gz") as tar:
-                    tar.extractall(user_dir)
+        with tempfile.TemporaryDirectory() as correct_dir:
             with file_cacher.get_file(correct_output_digest) as fobj:
                 with tarfile.open(fileobj=fobj, mode="r:gz") as tar:
-                    tar.extractall(correct_dir)
+                    tar.extractall(correct_dir, filter="data")
 
             user_files = self._list_files(user_dir)
             correct_files = self._list_files(correct_dir)
@@ -299,11 +315,11 @@ class BatchDir(TaskType):
                 return 0.0, [N_("Wrong output files"), ""], admin_text
 
             for rel_path in sorted(correct_files):
-                with open(os.path.join(user_dir, rel_path), "rb") as f1, \
-                        open(os.path.join(correct_dir, rel_path), "rb") as f2:
-                    if f1.read() != f2.read():
-                        return 0.0, [N_("File %s differs from the expected "
-                                        "output"), rel_path], None
+                if not filecmp.cmp(os.path.join(user_dir, rel_path),
+                                   os.path.join(correct_dir, rel_path),
+                                   shallow=False):
+                    return 0.0, [N_("File %s differs from the expected "
+                                    "output"), rel_path], None
 
             return 1.0, [N_("Output is correct"), ""], None
 
@@ -331,10 +347,27 @@ class BatchDir(TaskType):
             file_cacher, executable=True)
 
         # Extract the testcase's input (a tar.gz archive) into the
-        # sandbox's working directory.
+        # sandbox's working directory. In user tests the archive comes
+        # from the contestant, hence the "data" filter and the size cap
+        # (this runs outside the sandbox, so its limits don't apply).
         with file_cacher.get_file(job.input) as input_fobj:
             with tarfile.open(fileobj=input_fobj, mode="r:gz") as input_tar:
-                input_tar.extractall(sandbox.relative_path("."))
+                members = input_tar.getmembers()
+                # config.sandbox.max_file_size is in KiB
+                if len(members) > self.MAX_INPUT_MEMBERS \
+                        or sum(m.size for m in members) \
+                        > config.sandbox.max_file_size * 1024:
+                    raise ValueError("Input archive is too large")
+                input_tar.extractall(
+                    sandbox.relative_path("."), filter="data")
+
+        # Sandbox.allow_writing_all only covers the top level, but the
+        # submission must be able to write in the subdirectories too.
+        for dirpath, dirnames, filenames in os.walk(sandbox.relative_path(".")):
+            for name in dirnames + filenames:
+                path = os.path.join(dirpath, name)
+                if not os.path.islink(path):
+                    os.chmod(path, 0o777)
 
         # Actually perform the execution. The submission is free to
         # create, read, and write any file in the working directory.
@@ -363,21 +396,20 @@ class BatchDir(TaskType):
 
         # Otherwise, collect the output paths and compare them.
         else:
-            user_output_digest = self._pack_output_paths(
-                sandbox, file_cacher, job.info)
+            # If asked so, put the output into the storage.
             if job.get_output:
-                job.user_output = user_output_digest
+                job.user_output = self._pack_output_paths(
+                    sandbox, file_cacher, job.info)
 
             # If just asked to execute, fill text and set dummy outcome.
             if job.only_execution:
                 outcome = 0.0
                 text = [N_("Execution completed successfully")]
 
-            # Otherwise, compare the collected output against the
-            # expected one.
+            # Otherwise, compare the output against the expected one.
             else:
                 outcome, text, admin_text = self._directory_diff_step(
-                    file_cacher, user_output_digest, job.output)
+                    file_cacher, sandbox.relative_path("."), job.output)
 
         # Fill in the job with the results.
         job.success = box_success
