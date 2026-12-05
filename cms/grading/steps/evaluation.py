@@ -90,6 +90,7 @@ def evaluation_step(
     stdin_redirect: str | None = None,
     stdout_redirect: str | None = None,
     multiprocess: bool = False,
+    allow_writing_all: bool = False,
 ) -> tuple[bool, bool | None, StatsDict | None]:
     """Execute some evaluation commands in the sandbox.
 
@@ -121,6 +122,8 @@ def evaluation_step(
         of each command will be redirected to; if None, "stdout.txt" will be
         used.
     multiprocess: whether to allow multiple thread/processes or not.
+    allow_writing_all: if True, ignore writable_files and allow the
+        command to write anywhere in the sandbox's working directory.
 
     return: a tuple with three items:
         * success: True if the sandbox did not fail, in any command;
@@ -137,7 +140,8 @@ def evaluation_step(
         success = evaluation_step_before_run(
             sandbox, command, time_limit, memory_limit,
             None, dirs_map, writable_files, stdin_redirect,
-            stdout_redirect, multiprocess, wait=True)
+            stdout_redirect, multiprocess, wait=True,
+            allow_writing_all=allow_writing_all)
         if not success:
             logger.debug("Job failed in evaluation_step_before_run.")
             return False, None, None
@@ -162,6 +166,7 @@ def evaluation_step_before_run(
     multiprocess: bool = False,
     close_fds: bool = True,
     wait: bool = False,
+    allow_writing_all: bool = False,
 ) -> bool | subprocess.Popen:
     """First part of an evaluation step, up to the execution, included.
 
@@ -170,6 +175,8 @@ def evaluation_step_before_run(
     whether to make the run blocking or not.
 
     wait: if True, block until the command terminates.
+    allow_writing_all: if True, ignore writable_files and allow the
+        command to write anywhere in the sandbox's working directory.
 
     return: sandbox success if wait is True, the process if not.
 
@@ -217,7 +224,10 @@ def evaluation_step_before_run(
     for name in [sandbox.stderr_file, sandbox.stdout_file]:
         if isinstance(name, str):
             writable_files.append(name)
-    sandbox.allow_writing_only(writable_files)
+    if allow_writing_all:
+        sandbox.allow_writing_all()
+    else:
+        sandbox.allow_writing_only(writable_files)
 
     sandbox.set_multiprocess(multiprocess)
     sandbox.close_fds = close_fds

@@ -153,6 +153,7 @@ setup(
         "cms.grading.tasktypes": [
             "Batch=cms.grading.tasktypes.Batch:Batch",
             "BatchAndOutput=cms.grading.tasktypes.BatchAndOutput:BatchAndOutput",
+            "BatchDir=cms.grading.tasktypes.BatchDir:BatchDir",
             "Communication=cms.grading.tasktypes.Communication:Communication",
             "Interactive=cms.grading.tasktypes.Interactive:Interactive",
             "OutputOnly=cms.grading.tasktypes.OutputOnly:OutputOnly",
