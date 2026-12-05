@@ -34,8 +34,8 @@ from cms.grading.Job import CompilationJob, EvaluationJob
 from cms.grading.ParameterTypes import ParameterTypeChoice, ParameterTypeString
 from cms.grading.language import Language
 from cms.grading.languagemanager import LANGUAGES, get_language
-from cms.grading.steps import compilation_step, evaluation_step, \
-    human_evaluation_message
+from cms.grading.steps import EVALUATION_MESSAGES, compilation_step, \
+    evaluation_step, human_evaluation_message
 from . import TaskType, \
     check_executables_number, check_files_number, check_manager_present, \
     create_sandbox, delete_sandbox, is_manager_for_compilation
@@ -337,16 +337,17 @@ class BatchDir(TaskType):
                 missing = ", ".join(sorted(correct_files - user_files)) or "none"
                 extra = ", ".join(sorted(user_files - correct_files)) or "none"
                 admin_text = "missing: %s; extra: %s" % (missing, extra)
-                return 0.0, [N_("Wrong output files"), ""], admin_text
+                return 0.0, [EVALUATION_MESSAGES.get("wrong").message], \
+                    admin_text
 
             for rel_path in sorted(correct_files):
                 if not filecmp.cmp(os.path.join(user_dir, rel_path),
                                    os.path.join(correct_dir, rel_path),
                                    shallow=False):
-                    return 0.0, [N_("File %s differs from the expected "
-                                    "output"), rel_path], None
+                    return 0.0, [EVALUATION_MESSAGES.get("wrong").message], \
+                        "differs: %s" % rel_path
 
-            return 1.0, [N_("Output is correct"), ""], None
+            return 1.0, [EVALUATION_MESSAGES.get("success").message], None
 
     def evaluate(self, job: EvaluationJob, file_cacher: FileCacher):
         """See TaskType.evaluate."""

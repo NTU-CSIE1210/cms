@@ -301,6 +301,7 @@ class TestEvaluate(unittest.TestCase):
 
         self.assertTrue(job.success)
         self.assertEqual(job.outcome, "0.0")
+        self.assertEqual(job.admin_text, "differs: out/a.txt")
 
     def test_missing_output(self):
         tt = BatchDir(["alone", "out"])
