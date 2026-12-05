@@ -13,7 +13,7 @@ cmsdev 團隊在 `cprog.csie.org` 上開發、測試、部署這個 CMS fork 的
 | 後台 | https://cprog.csie.org/aws/ | 管理端 |
 | GitHub | `origin` = NTU-CSIE1210/cms，`upstream` = cms-dev/cms | |
 
-Editable install 代表 `/srv/cms-src` 目前 checkout 的內容，就是服務重啟後會執行的內容，沒有另外的 build 步驟。
+Editable install 代表 `/srv/cms-src` 目前 checkout 的內容，就是服務重啟後會執行的內容，一般沒有另外的 build 步驟（例外見部署步驟）。
 
 ## 加入權限
 
@@ -55,6 +55,13 @@ git push
 ```
 
 **5. 部署**——唯一需要 sudo 的步驟。重啟正式服務代表變更真的上線給選手，值得是個刻意、有記錄的動作。
+
+如果改到 `setup.py` 的 entry_points（例如新增 task type、score type），重啟前要先重新安裝，後台選單才會出現新的類型：
+```bash
+sudo -u cmsuser /home/cmsuser/cms/bin/pip install -e /srv/cms-src --no-deps
+```
+
+重啟服務：
 ```bash
 sudo -u cmsuser XDG_RUNTIME_DIR=/run/user/$(id -u cmsuser) \
     systemctl --user restart cms@ALL.service
