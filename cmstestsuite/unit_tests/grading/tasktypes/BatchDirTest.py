@@ -423,7 +423,7 @@ class TestEvaluate(unittest.TestCase):
             input_files={"../escape.txt": b"evil\n"},
             output_files={"out/a.txt": b"hi\n"})
 
-        with self.assertRaises(tarfile.FilterError):
+        with self.assertRaises(ValueError):
             tt.evaluate(job, self.file_cacher)
 
         self.assertFalse(

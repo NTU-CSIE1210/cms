@@ -76,8 +76,8 @@ class BatchDir(TaskType):
     # Basename of the grader, used in the manager filename and as the main
     # class in languages that require us to specify it.
     GRADER_BASENAME = "grader"
-    # Maximum number of entries in an input archive.
-    MAX_INPUT_MEMBERS = 10000
+    # Maximum number of entries in an input or output archive.
+    MAX_ARCHIVE_MEMBERS = 10000
 
     # Constants used in the parameter definition.
     COMPILATION_ALONE = "alone"
@@ -240,6 +240,32 @@ class BatchDir(TaskType):
 
         self._do_compile(job, file_cacher)
 
+    def _extract_archive(self, fobj, dest: str):
+        """Extract a tar.gz archive into dest, accepting only regular
+        files and directories inside dest, within size limits.
+
+        In user tests the archive comes from the contestant, and this
+        runs outside the sandbox, so its limits don't apply.
+
+        raise (ValueError): if the archive is not acceptable.
+
+        """
+        with tarfile.open(fileobj=fobj, mode="r:gz") as tar:
+            members = tar.getmembers()
+            # config.sandbox.max_file_size is in KiB
+            if len(members) > self.MAX_ARCHIVE_MEMBERS \
+                    or sum(m.size for m in members) \
+                    > config.sandbox.max_file_size * 1024:
+                raise ValueError("Archive is too large")
+            for member in members:
+                name = os.path.normpath(member.name)
+                if not (member.isfile() or member.isdir()) \
+                        or os.path.isabs(name) \
+                        or name.split(os.sep)[0] == "..":
+                    raise ValueError(
+                        "Unacceptable archive member %s" % member.name)
+            tar.extractall(dest)
+
     def _list_files(self, root: str) -> set[str]:
         """Return the set of paths of the regular files under the output
         paths, relative to root.
@@ -302,8 +328,7 @@ class BatchDir(TaskType):
         """
         with tempfile.TemporaryDirectory() as correct_dir:
             with file_cacher.get_file(correct_output_digest) as fobj:
-                with tarfile.open(fileobj=fobj, mode="r:gz") as tar:
-                    tar.extractall(correct_dir, filter="data")
+                self._extract_archive(fobj, correct_dir)
 
             user_files = self._list_files(user_dir)
             correct_files = self._list_files(correct_dir)
@@ -347,19 +372,9 @@ class BatchDir(TaskType):
             file_cacher, executable=True)
 
         # Extract the testcase's input (a tar.gz archive) into the
-        # sandbox's working directory. In user tests the archive comes
-        # from the contestant, hence the "data" filter and the size cap
-        # (this runs outside the sandbox, so its limits don't apply).
+        # sandbox's working directory.
         with file_cacher.get_file(job.input) as input_fobj:
-            with tarfile.open(fileobj=input_fobj, mode="r:gz") as input_tar:
-                members = input_tar.getmembers()
-                # config.sandbox.max_file_size is in KiB
-                if len(members) > self.MAX_INPUT_MEMBERS \
-                        or sum(m.size for m in members) \
-                        > config.sandbox.max_file_size * 1024:
-                    raise ValueError("Input archive is too large")
-                input_tar.extractall(
-                    sandbox.relative_path("."), filter="data")
+            self._extract_archive(input_fobj, sandbox.relative_path("."))
 
         # Sandbox.allow_writing_all only covers the top level, but the
         # submission must be able to write in the subdirectories too.
