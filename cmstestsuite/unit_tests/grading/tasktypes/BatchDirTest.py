@@ -379,6 +379,45 @@ class TestEvaluate(unittest.TestCase):
         self.assertTrue(job.success)
         self.assertEqual(job.outcome, "1.0")
 
+    def test_get_output(self):
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"input.txt": b"hello\n"},
+            output_files={"out/a.txt": b"hi\n"})
+        job.get_output = True
+        self.sandbox.fake_execute_data(
+            True, None, b"", 0.1, 0.1, 1000, "OK")
+        self.write_submission_file("out/a.txt", b"hi\n")
+
+        tt.evaluate(job, self.file_cacher)
+
+        # The output is still evaluated as usual, and in addition the
+        # packed user output is stored.
+        self.assertEqual(job.outcome, "1.0")
+        self.assertIsNotNone(job.user_output)
+        with self.file_cacher.get_file(job.user_output) as fobj:
+            with tarfile.open(fileobj=fobj, mode="r:gz") as tar:
+                member = tar.extractfile("out/a.txt")
+                self.assertEqual(member.read(), b"hi\n")
+
+    def test_only_execution(self):
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"input.txt": b"hello\n"},
+            output_files={"out/a.txt": b"hi\n"})
+        job.only_execution = True
+        self.sandbox.fake_execute_data(
+            True, None, b"", 0.1, 0.1, 1000, "OK")
+        # The submission does not create out/a.txt; this doesn't matter,
+        # since with only_execution the output isn't compared at all.
+
+        with patch.object(tt, "_directory_diff_step") as diff_step:
+            tt.evaluate(job, self.file_cacher)
+
+        diff_step.assert_not_called()
+        self.assertTrue(job.success)
+        self.assertEqual(job.outcome, "0.0")
+
     def test_evaluation_step_sandbox_failure(self):
         tt = BatchDir(["alone", "out"])
         job = self.make_job(
