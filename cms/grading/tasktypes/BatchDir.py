@@ -22,10 +22,12 @@
 
 from collections.abc import Iterable
 import filecmp
+import gzip
 import logging
 import os
 import tarfile
 import tempfile
+import zlib
 
 from cms import config
 from cms.db import Executable
@@ -78,6 +80,9 @@ class BatchDir(TaskType):
     GRADER_BASENAME = "grader"
     # Maximum number of entries in an input or output archive.
     MAX_ARCHIVE_MEMBERS = 10000
+    # Errors raised by _extract_archive on a bad archive.
+    ARCHIVE_ERRORS = (tarfile.TarError, gzip.BadGzipFile, zlib.error,
+                      EOFError, ValueError)
 
     # Constants used in the parameter definition.
     COMPILATION_ALONE = "alone"
@@ -248,6 +253,8 @@ class BatchDir(TaskType):
         runs outside the sandbox, so its limits don't apply.
 
         raise (ValueError): if the archive is not acceptable.
+        raise (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError): if
+            it is not a valid tar.gz.
 
         """
         with tarfile.open(fileobj=fobj, mode="r:gz") as tar:
@@ -374,8 +381,22 @@ class BatchDir(TaskType):
 
         # Extract the testcase's input (a tar.gz archive) into the
         # sandbox's working directory.
-        with file_cacher.get_file(job.input) as input_fobj:
-            self._extract_archive(input_fobj, sandbox.relative_path("."))
+        try:
+            with file_cacher.get_file(job.input) as input_fobj:
+                self._extract_archive(input_fobj, sandbox.relative_path("."))
+        except self.ARCHIVE_ERRORS as error:
+            # A bad user test input is reported to the contestant; a bad
+            # testcase fails the job, for the admin to fix.
+            if job.only_execution:
+                job.success = True
+                job.outcome = "0.0"
+                job.text = [N_("Input is not a valid .tar.gz archive")]
+                job.plus = {}
+            else:
+                logger.error("Invalid input archive: %s", error)
+                job.success = False
+            delete_sandbox(sandbox, job, file_cacher)
+            return
 
         # Sandbox.allow_writing_all only covers the top level, but the
         # submission must be able to write in the subdirectories too.
@@ -424,8 +445,12 @@ class BatchDir(TaskType):
 
             # Otherwise, compare the output against the expected one.
             else:
-                outcome, text, admin_text = self._directory_diff_step(
-                    file_cacher, sandbox.relative_path("."), job.output)
+                try:
+                    outcome, text, admin_text = self._directory_diff_step(
+                        file_cacher, sandbox.relative_path("."), job.output)
+                except self.ARCHIVE_ERRORS as error:
+                    logger.error("Invalid output archive: %s", error)
+                    box_success = False
 
         # Fill in the job with the results.
         job.success = box_success

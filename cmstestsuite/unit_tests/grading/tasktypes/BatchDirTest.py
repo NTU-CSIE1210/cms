@@ -424,9 +424,9 @@ class TestEvaluate(unittest.TestCase):
             input_files={"../escape.txt": b"evil\n"},
             output_files={"out/a.txt": b"hi\n"})
 
-        with self.assertRaises(ValueError):
-            tt.evaluate(job, self.file_cacher)
+        tt.evaluate(job, self.file_cacher)
 
+        self.assertFalse(job.success)
         self.assertFalse(
             os.path.exists(self.sandbox.relative_path("../escape.txt")))
 
@@ -436,12 +436,44 @@ class TestEvaluate(unittest.TestCase):
             input_files={"input.txt": b"x" * 2048},
             output_files={"out/a.txt": b"hi\n"})
 
-        with patch.object(config.sandbox, "max_file_size", 1), \
-                self.assertRaises(ValueError):
+        with patch.object(config.sandbox, "max_file_size", 1):
             tt.evaluate(job, self.file_cacher)
 
+        self.assertFalse(job.success)
         self.assertFalse(
             os.path.exists(self.sandbox.relative_path("input.txt")))
+
+    def test_input_not_tar_gz_user_test(self):
+        # Bad user test input. It's the user's fault.
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"input.txt": b"hello\n"},
+            output_files={"out/a.txt": b"hi\n"})
+        job.input = self.file_cacher.put_file_content(b"-5 12\n")
+        job.only_execution = True
+
+        tt.evaluate(job, self.file_cacher)
+
+        self.assertTrue(job.success)
+        self.assertEqual(job.outcome, "0.0")
+        self.assertEqual(job.text, ["Input is not a valid .tar.gz archive"])
+        self.assertEqual(job.plus, {})
+
+    def test_output_not_tar_gz(self):
+        # Bad expected output. It's the admins' fault.
+        tt = BatchDir(["alone", "out"])
+        job = self.make_job(
+            input_files={"input.txt": b"hello\n"},
+            output_files={"out/a.txt": b"hi\n"})
+        job.output = self.file_cacher.put_file_content(b"hi\n")
+        self.sandbox.fake_execute_data(
+            True, None, b"", 0.1, 0.1, 1000, "OK")
+        self.write_submission_file("out/a.txt", b"hi\n")
+
+        tt.evaluate(job, self.file_cacher)
+
+        self.assertFalse(job.success)
+        self.assertIsNone(job.outcome)
 
     def test_input_subdirectories_writable(self):
         tt = BatchDir(["alone", "out"])
